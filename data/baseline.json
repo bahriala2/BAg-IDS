@@ -1,0 +1,10 @@
+{
+  "Flow Duration": {"mean": 500, "std": 200},
+  "Total Fwd Packets": {"mean": 10, "std": 5},
+  "Total Backward Packets": {"mean": 8, "std": 4},
+  "Flow Bytes/s": {"mean": 200, "std": 100},
+  "Flow Packets/s": {"mean": 17, "std": 8},
+  "Fwd Packet Length Max": {"mean": 80, "std": 30},
+  "Fwd Packet Length Mean": {"mean": 68, "std": 25},
+  "Bwd Packet Length Max": {"mean": 70, "std": 20}
+}

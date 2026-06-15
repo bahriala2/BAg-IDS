@@ -1,0 +1,321 @@
+{
+  "name": "AgBC-IDS — Agentic Blockchain IDS (4 couches)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trigger_manual",
+      "name": "▶ Demarrer (Manual / Cron)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lecture du CSV de demo (chemin local) et conversion en JSON rows.\n// En prod, remplacer par un node 'Read Binary File' + 'Spreadsheet File',\n// ou par l'ingestion NFStream.\nconst fs = require('fs');\nconst path = 'C:\\\\agbc-ids\\\\data\\\\demo_flows.csv';\nlet rows = [];\ntry {\n  const txt = fs.readFileSync(path, 'utf8').trim();\n  const lines = txt.split(/\\r?\\n/);\n  const header = lines[0].split(',').map(h => h.trim());\n  for (let i = 1; i < lines.length; i++) {\n    const cells = lines[i].split(',');\n    const obj = {};\n    header.forEach((h, j) => {\n      const v = (cells[j] || '').trim();\n      const n = Number(v);\n      obj[h] = (v !== '' && !isNaN(n)) ? n : v;\n    });\n    rows.push(obj);\n  }\n} catch (e) {\n  // fallback demo si fichier absent\n  rows = [{ 'Source IP':'10.0.0.5','Destination IP':'10.0.0.1',\n    'Flow Duration':120000,'Total Fwd Packets':5000,\n    'Flow Bytes/s':900000,'Fwd Packet Length Max':1500 }];\n}\nreturn [{ json: { rows } }];"
+      },
+      "id": "read_csv",
+      "name": "📥 Ingestion CSV (Sentinelle)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst script = 'C:\\\\agbc-ids\\\\scripts\\\\01_sentinelle_filter.py';\nconst extra = `--baseline \"C:\\\\agbc-ids\\\\data\\\\baseline.json\"`;\nconst input = JSON.stringify($input.first().json);\nconst cmd = `python \"${script}\" ${extra}`;\nlet out = '';\ntry {\n  out = execSync(cmd, { input, encoding: 'utf8', maxBuffer: 1024*1024*64 });\n} catch (e) {\n  return [{ json: { error: String(e), stderr: e.stderr || '' } }];\n}\nlet parsed;\ntry { parsed = JSON.parse(out); } catch (e) { parsed = { raw: out }; }\nreturn [{ json: parsed }];"
+      },
+      "id": "l1_sentinelle",
+      "name": "🛰️ L1 Sentinelle (filtrage >2.5σ)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst script = 'C:\\\\agbc-ids\\\\scripts\\\\02_datascientist_ensemble.py';\nconst extra = `--modeldir \"C:\\\\agbc-ids\\\\models\" --weights \"C:\\\\agbc-ids\\\\data\\\\weights.json\"`;\nconst input = JSON.stringify($input.first().json);\nconst cmd = `python \"${script}\" ${extra}`;\nlet out = '';\ntry {\n  out = execSync(cmd, { input, encoding: 'utf8', maxBuffer: 1024*1024*64 });\n} catch (e) {\n  return [{ json: { error: String(e), stderr: e.stderr || '' } }];\n}\nlet parsed;\ntry { parsed = JSON.parse(out); } catch (e) { parsed = { raw: out }; }\nreturn [{ json: parsed }];"
+      },
+      "id": "l2_datascientist",
+      "name": "🧠 L2 Data Scientist (ensemble+consensus+SHAP)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: 'mistral',\n  stream: false,\n  prompt: 'Tu es un analyste SOC. A partir de cette detection IDS, redige une evaluation de menace concise en francais (categorie, severite, features contributives, priorite de confinement). ' + 'Detection: ' + JSON.stringify($json.decisions || $json)\n}) }}",
+        "options": {}
+      },
+      "id": "llm_xai",
+      "name": "💬 LLM Semantique + XAI (Ollama/LMStudio)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        400
+      ],
+      "notes": "Ollama: http://localhost:11434/api/generate | LMStudio: http://localhost:1234/v1/chat/completions",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reinjecte la narration LLM dans les decisions de L2 pour L3.\nconst ds = $('🧠 L2 Data Scientist (ensemble+consensus+SHAP)').first().json;\nlet narrative = '';\ntry { narrative = $json.response || ($json.choices && $json.choices[0].message.content) || ''; }\ncatch (e) { narrative = ''; }\nif (ds && ds.decisions) {\n  ds.decisions = ds.decisions.map(d => ({ ...d, llm_assessment: narrative }));\n}\nreturn [{ json: ds }];"
+      },
+      "id": "merge_xai",
+      "name": "🔗 Fusion XAI -> Decisions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst script = 'C:\\\\agbc-ids\\\\scripts\\\\03_notaire_blockchain.py';\nconst extra = `--mode mock --ledger \"C:\\\\agbc-ids\\\\logs\\\\ledger.jsonl\"`;\nconst input = JSON.stringify($input.first().json);\nconst cmd = `python \"${script}\" ${extra}`;\nlet out = '';\ntry {\n  out = execSync(cmd, { input, encoding: 'utf8', maxBuffer: 1024*1024*64 });\n} catch (e) {\n  return [{ json: { error: String(e), stderr: e.stderr || '' } }];\n}\nlet parsed;\ntry { parsed = JSON.parse(out); } catch (e) { parsed = { raw: out }; }\nreturn [{ json: parsed }];"
+      },
+      "id": "l3_notaire",
+      "name": "⛓️ L3 Notaire (validateVote + BFT)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst script = 'C:\\\\agbc-ids\\\\scripts\\\\04_executeur_response.py';\nconst extra = ``;\nconst input = JSON.stringify($input.first().json);\nconst cmd = `python \"${script}\" ${extra}`;\nlet out = '';\ntry {\n  out = execSync(cmd, { input, encoding: 'utf8', maxBuffer: 1024*1024*64 });\n} catch (e) {\n  return [{ json: { error: String(e), stderr: e.stderr || '' } }];\n}\nlet parsed;\ntry { parsed = JSON.parse(out); } catch (e) { parsed = { raw: out }; }\nreturn [{ json: parsed }];"
+      },
+      "id": "l4_executeur",
+      "name": "🛡️ L4 Executeur (reponse graduee)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.n_actions }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if_attack",
+      "name": "❓ Action requise ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '🚨 *AgBC-IDS Alerte*\\n' +\n'Action: ' + $json.actions[0].tier_name + ' (Tier ' + $json.actions[0].tier + ')\\n' +\n'Attaque: ' + $json.actions[0].attack_class + '\\n' +\n'Confiance: ' + $json.actions[0].confidence + '\\n' +\n'Cible: ' + $json.actions[0].target_ip + '\\n' +\n'Block: ' + ($json.actions[0].block_hash||'').substring(0,16) + '...' }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram_alert",
+      "name": "📱 Alerte Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2240,
+        280
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "fromEmail": "agbc-ids@local",
+        "toEmail": "={{ $env.ALERT_EMAIL }}",
+        "subject": "={{ '[AgBC-IDS] ' + $json.actions[0].attack_class + ' - Tier ' + $json.actions[0].tier }}",
+        "emailFormat": "html",
+        "html": "={{ '<h2>AgBC-IDS - Decision certifiee</h2>' +\n'<ul>' +\n'<li><b>Action:</b> ' + $json.actions[0].tier_name + '</li>' +\n'<li><b>Attaque:</b> ' + $json.actions[0].attack_class + '</li>' +\n'<li><b>Confiance:</b> ' + $json.actions[0].confidence + '</li>' +\n'<li><b>Cible:</b> ' + $json.actions[0].target_ip + '</li>' +\n'<li><b>Evidence:</b> ' + $json.actions[0].evidence_hash + '</li>' +\n'<li><b>Block hash:</b> ' + $json.actions[0].block_hash + '</li>' +\n'</ul>' }}",
+        "options": {}
+      },
+      "id": "email_alert",
+      "name": "📧 Alerte Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2240,
+        400
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Append d'un evenement au journal dashboard (lu par l'interface web).\nconst fs = require('fs');\nconst path = 'C:\\\\agbc-ids\\\\logs\\\\dashboard_events.jsonl';\nconst a = ($json.actions && $json.actions[0]) || {};\nconst evt = {\n  ts: new Date().toISOString(),\n  tier: a.tier, tier_name: a.tier_name,\n  attack_class: a.attack_class, confidence: a.confidence,\n  target_ip: a.target_ip, block_hash: a.block_hash,\n  requires_approval: a.requires_approval || false,\n  all_actions: $json.actions || []\n};\ntry { fs.appendFileSync(path, JSON.stringify(evt) + '\\n'); } catch(e) {}\nreturn [{ json: evt }];"
+      },
+      "id": "dashboard_log",
+      "name": "📊 Log Dashboard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "▶ Demarrer (Manual / Cron)": {
+      "main": [
+        [
+          {
+            "node": "📥 Ingestion CSV (Sentinelle)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📥 Ingestion CSV (Sentinelle)": {
+      "main": [
+        [
+          {
+            "node": "🛰️ L1 Sentinelle (filtrage >2.5σ)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🛰️ L1 Sentinelle (filtrage >2.5σ)": {
+      "main": [
+        [
+          {
+            "node": "🧠 L2 Data Scientist (ensemble+consensus+SHAP)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧠 L2 Data Scientist (ensemble+consensus+SHAP)": {
+      "main": [
+        [
+          {
+            "node": "💬 LLM Semantique + XAI (Ollama/LMStudio)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "💬 LLM Semantique + XAI (Ollama/LMStudio)": {
+      "main": [
+        [
+          {
+            "node": "🔗 Fusion XAI -> Decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔗 Fusion XAI -> Decisions": {
+      "main": [
+        [
+          {
+            "node": "⛓️ L3 Notaire (validateVote + BFT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⛓️ L3 Notaire (validateVote + BFT)": {
+      "main": [
+        [
+          {
+            "node": "🛡️ L4 Executeur (reponse graduee)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🛡️ L4 Executeur (reponse graduee)": {
+      "main": [
+        [
+          {
+            "node": "❓ Action requise ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "❓ Action requise ?": {
+      "main": [
+        [
+          {
+            "node": "📱 Alerte Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📧 Alerte Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "📊 Log Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    {
+      "name": "AgBC-IDS"
+    },
+    {
+      "name": "security"
+    }
+  ],
+  "meta": {
+    "description": "Agentic AI + Blockchain IDS — Sentinelle/DataScientist/Notaire/Executeur"
+  }
+}
